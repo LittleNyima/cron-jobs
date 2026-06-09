@@ -1,0 +1,14 @@
+[project]
+name = "monthly-deploy-ssl"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "certbot>=5.6.0",
+    "tencentcloud-sdk-python>=3.1.111",
+]
+
+[[tool.uv.index]]
+url = "https://mirrors.tuna.tsinghua.edu.cn/pypi/web/simple"
+default = true

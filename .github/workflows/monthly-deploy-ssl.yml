@@ -1,0 +1,62 @@
+name: monthly-deploy-ssl
+
+on:
+  # Run once a month at noon on the 15th (UTC+8, i.e. 04:00 UTC)
+  schedule:
+    - cron: "0 4 15 * *"
+
+  # Allows you to run this workflow manually from the Actions tab
+  workflow_dispatch:
+
+# A workflow run is made up of one or more jobs that can run sequentially or in parallel
+jobs:
+  # This workflow contains a single job called "build"
+  build:
+    # The type of runner that the job will run on
+    runs-on: ubuntu-latest
+
+    # Use environment secrets from this environment
+    environment: monthly-deploy-ssl
+
+    # Run all `run` steps inside the monthly-deploy-ssl directory
+    defaults:
+      run:
+        working-directory: monthly-deploy-ssl
+
+    # Steps represent a sequence of tasks that will be executed as part of the job
+    steps:
+      # Checks-out your repository under $GITHUB_WORKSPACE, so your job can access it
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+
+      - name: Set up Python
+        run: uv python install
+
+      - name: Install the project
+        run: uv sync --locked --all-extras --dev
+
+      - name: Issue and deploy certificate
+        env:
+          ACME_EMAIL: ${{ secrets.MDS_ACME_EMAIL }}
+          CERT_DOMAIN: ${{ secrets.MDS_CERT_DOMAIN }}
+          COS_BUCKET: ${{ secrets.MDS_COS_BUCKET }}
+          COS_DOMAIN: ${{ secrets.MDS_COS_DOMAIN }}
+          COS_REGION: ${{ secrets.MDS_COS_REGION }}
+          DNS_SECRET_ID: ${{ secrets.MDS_DNS_SECRET_ID }}
+          DNS_SECRET_KEY: ${{ secrets.MDS_DNS_SECRET_KEY }}
+          DOMAIN_NAME: ${{ secrets.MDS_DOMAIN_NAME }}
+          SSL_SECRET_ID: ${{ secrets.MDS_SSL_SECRET_ID }}
+          SSL_SECRET_KEY: ${{ secrets.MDS_SSL_SECRET_KEY }}
+        run: |
+          sudo -E .venv/bin/certbot certonly \
+            --non-interactive \
+            --agree-tos \
+            --email "$ACME_EMAIL" \
+            --manual \
+            --preferred-challenges dns-01 \
+            --manual-auth-hook "$PWD/.venv/bin/python $PWD/certbot_hooks.py auth" \
+            --manual-cleanup-hook "$PWD/.venv/bin/python $PWD/certbot_hooks.py cleanup" \
+            --deploy-hook "$PWD/.venv/bin/python $PWD/certbot_hooks.py deploy" \
+            -d "$CERT_DOMAIN"
