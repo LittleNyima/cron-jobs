@@ -8,7 +8,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env")
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     tencentcloud_s3_bucket: str
     tencentcloud_s3_region: str
@@ -41,7 +41,7 @@ def main():
         aws_secret_access_key=settings.tencentcloud_s3_secret_access_key,
         config=Config(
             signature_version="s3v4",
-            s3={"addressing_style": "path"},
+            s3={"addressing_style": "virtual"},
         ),
     )
 

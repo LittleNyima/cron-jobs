@@ -1,7 +1,9 @@
 # 本脚本需要加入 root 用户的 crontab 中，每天 4:00 am 运行一次
-set -e
+set -eo pipefail
 
+# ============================================================
 # 通用工具
+# ============================================================
 
 prefix() {
   local prefix=$1
@@ -20,7 +22,9 @@ timestamp() {
 
 run_or_abort() {
   local cmd="$*"
-  if "$@"; then
+  "$@"
+  local ret=$?
+  if [ ${ret} -eq 0 ]; then
     echo "success: ${cmd}"
   else
     echo "failed: ${cmd}"
@@ -32,8 +36,11 @@ wrap_cmd() {
   timestamp run_or_abort "$@"
 }
 
+# ============================================================
 # 准备
-workdir=$(dirname "$0")
+# ============================================================
+
+workdir=$(realpath $(dirname "$0"))
 cd ${workdir}
 echo "workdir: ${workdir}"
 backup_dir="/tmp/scheduled-backup-$(date +%Y%m%d)-$(openssl rand -hex 4)"
@@ -42,7 +49,9 @@ trap "rm -rf ${backup_dir}" EXIT
 source .env
 python_executable=$workdir/.venv/bin/python
 
+# ============================================================
 # postgresql 备份
+# ============================================================
 
 backup_postgresql() {
   local backup_dir=$1
