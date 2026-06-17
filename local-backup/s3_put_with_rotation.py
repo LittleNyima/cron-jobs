@@ -1,4 +1,5 @@
 import argparse
+import re
 from datetime import datetime
 
 import boto3
@@ -22,6 +23,10 @@ class Settings(BaseSettings):
 class Arguments(BaseModel):
     local_path: str
     key: str
+
+
+def is_rotatable_backup_key(key: str, prefix: str) -> bool:
+    return re.fullmatch(rf"{re.escape(prefix)}\.\d{{14}}", key) is not None
 
 
 def main():
@@ -56,7 +61,11 @@ def main():
         Prefix=f"{args.key}.",
     )
     contents = response.get("Contents", [])
-    objects = sorted(contents, key=lambda o: o["Key"], reverse=True)
+    objects = sorted(
+        (o for o in contents if is_rotatable_backup_key(o["Key"], args.key)),
+        key=lambda o: o["Key"],
+        reverse=True,
+    )
 
     if len(objects) > settings.rotation_max_keep:
         to_delete = objects[settings.rotation_max_keep :]

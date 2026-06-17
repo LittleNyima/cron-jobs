@@ -1,8 +1,9 @@
 import argparse
-import os
 import sys
 import time
 
+from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
 from tencentcloud.common import credential
 from tencentcloud.common.exception.tencent_cloud_sdk_exception import TencentCloudSDKException
 from tencentcloud.dnspod.v20210323 import dnspod_client
@@ -11,39 +12,57 @@ from tencentcloud.ssl.v20191205 import models as ssl_models
 from tencentcloud.ssl.v20191205 import ssl_client
 
 
-# --- 配置区 ---
-def _require_env(name):
-    value = os.getenv(name)
-    if not value:
-        print(f"Missing required environment variable: {name}")
+class CosTarget(BaseModel):
+    region: str
+    bucket: str
+    domain: str
+
+    @property
+    def instance_id(self) -> str:
+        return f"{self.region}|{self.bucket}|{self.domain}"
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(case_sensitive=False, extra="ignore")
+
+    dns_secret_id: str = Field(description="DNSPod SecretId，用于 certbot DNS-01 验证")
+    dns_secret_key: str = Field(description="DNSPod SecretKey")
+    ssl_secret_id: str = Field(description="SSL SecretId，用于上传与部署证书")
+    ssl_secret_key: str = Field(description="SSL SecretKey")
+    domain_name: str = Field(description="证书对应的域名")
+    cos_targets: list[CosTarget] = Field(
+        description='COS 部署目标 JSON 数组，如 [{"region":"ap-...","bucket":"...","domain":"..."}]'
+    )
+    certbot_domain: str | None = Field(default=None, description="certbot auth/cleanup hook 注入的域名")
+    certbot_validation: str | None = Field(default=None, description="certbot auth hook 注入的 TXT 验证值")
+
+    @field_validator("cos_targets")
+    @classmethod
+    def cos_targets_not_empty(cls, targets: list[CosTarget]) -> list[CosTarget]:
+        if not targets:
+            raise ValueError("must be a non-empty list")
+        return targets
+
+    @property
+    def cos_instance_ids(self) -> list[str]:
+        return [target.instance_id for target in self.cos_targets]
+
+
+def load_settings() -> Settings:
+    try:
+        return Settings()
+    except ValidationError as err:
+        print(err)
         sys.exit(1)
-    return value
 
 
-# DNS (DNSPod) 鉴权，用于 certbot DNS-01 验证
-DNS_SECRET_ID = _require_env("DNS_SECRET_ID")
-DNS_SECRET_KEY = _require_env("DNS_SECRET_KEY")
-
-# SSL 鉴权，用于上传与部署证书
-SSL_SECRET_ID = _require_env("SSL_SECRET_ID")
-SSL_SECRET_KEY = _require_env("SSL_SECRET_KEY")
-
-DOMAIN_NAME = _require_env("DOMAIN_NAME")  # 证书对应的域名
-
-# COS 详细配置
-COS_REGION = _require_env("COS_REGION")  # COS 实际地域
-COS_BUCKET = _require_env("COS_BUCKET")  # 桶全称
-COS_DOMAIN = _require_env("COS_DOMAIN")  # 自定义域名
-# --------------
-
-
-def get_dnspod_client():
-    cred = credential.Credential(DNS_SECRET_ID, DNS_SECRET_KEY)
+def get_dnspod_client(settings: Settings):
+    cred = credential.Credential(settings.dns_secret_id, settings.dns_secret_key)
     return dnspod_client.DnspodClient(cred, "")
 
 
-def get_ssl_client():
-    cred = credential.Credential(SSL_SECRET_ID, SSL_SECRET_KEY)
+def get_ssl_client(settings: Settings):
+    cred = credential.Credential(settings.ssl_secret_id, settings.ssl_secret_key)
     return ssl_client.SslClient(cred, "ap-beijing")
 
 
@@ -61,17 +80,19 @@ def get_domain_info(full_domain):
     return full_domain, "_acme-challenge"
 
 
-def create_txt_record():
-    domain_name = os.getenv("CERTBOT_DOMAIN")
-    validation_code = os.getenv("CERTBOT_VALIDATION")
-    main_domain, sub_domain = get_domain_info(domain_name)
+def create_txt_record(settings: Settings):
+    if not settings.certbot_domain or not settings.certbot_validation:
+        print("Missing required environment variable: CERTBOT_DOMAIN or CERTBOT_VALIDATION")
+        sys.exit(1)
 
-    client = get_dnspod_client()
+    main_domain, sub_domain = get_domain_info(settings.certbot_domain)
+
+    client = get_dnspod_client(settings)
     req = dnspod_models.CreateRecordRequest()
     req.Domain = main_domain
     req.RecordType = "TXT"
     req.RecordLine = "默认"
-    req.Value = validation_code
+    req.Value = settings.certbot_validation
     req.SubDomain = sub_domain
 
     try:
@@ -84,11 +105,14 @@ def create_txt_record():
         sys.exit(1)
 
 
-def delete_txt_record():
-    domain_name = os.getenv("CERTBOT_DOMAIN")
-    main_domain, sub_domain = get_domain_info(domain_name)
+def delete_txt_record(settings: Settings):
+    if not settings.certbot_domain:
+        print("Missing required environment variable: CERTBOT_DOMAIN")
+        sys.exit(1)
 
-    client = get_dnspod_client()
+    main_domain, sub_domain = get_domain_info(settings.certbot_domain)
+
+    client = get_dnspod_client(settings)
 
     # 1. 先找到对应的 RecordId
     list_req = dnspod_models.DescribeRecordListRequest()
@@ -139,12 +163,12 @@ def cleanup_expired_certs(client):
         print(f"Cleanup Error: {err}")
 
 
-def upload_and_deploy():
-    client = get_ssl_client()
+def upload_and_deploy(settings: Settings):
+    client = get_ssl_client(settings)
 
     # 1. 读取新签发的证书文件
-    cert_path = f"/etc/letsencrypt/live/{DOMAIN_NAME}/fullchain.pem"
-    key_path = f"/etc/letsencrypt/live/{DOMAIN_NAME}/privkey.pem"
+    cert_path = f"/etc/letsencrypt/live/{settings.domain_name}/fullchain.pem"
+    key_path = f"/etc/letsencrypt/live/{settings.domain_name}/privkey.pem"
 
     with open(cert_path, "r") as f:
         cert_content = f.read()
@@ -156,7 +180,7 @@ def upload_and_deploy():
     upload_req = ssl_models.UploadCertificateRequest()
     upload_req.CertificatePublicKey = cert_content
     upload_req.CertificatePrivateKey = key_content
-    upload_req.Alias = f"Auto-Renew-{DOMAIN_NAME}-{time.strftime('%Y%m%d')}"
+    upload_req.Alias = f"Auto-Renew-{settings.domain_name}-{time.strftime('%Y%m%d')}"
 
     try:
         # 假设上传成功拿到了 new_cert_id
@@ -164,16 +188,14 @@ def upload_and_deploy():
         new_cert_id = upload_resp.CertificateId
         print(f"Upload Success! New Cert ID: {new_cert_id}")
 
-        # --- 核心修改部分：拼接 InstanceId ---
-        # 格式为: Region|Bucket|Domain
-        cos_instance_id = f"{COS_REGION}|{COS_BUCKET}|{COS_DOMAIN}"
-        print("Deploying to COS...")
+        cos_instance_ids = settings.cos_instance_ids
+        print(f"Deploying to {len(cos_instance_ids)} COS target(s)...")
 
         deploy_req = ssl_models.DeployCertificateInstanceRequest()
         deploy_req.CertificateId = new_cert_id
         deploy_req.ResourceType = "cos"
         deploy_req.Status = 1
-        deploy_req.InstanceIdList = [cos_instance_id]  # 使用拼接后的格式
+        deploy_req.InstanceIdList = cos_instance_ids
 
         client.DeployCertificateInstance(deploy_req)
         print("COS deployment task created successfully.")
@@ -193,13 +215,14 @@ def main():
         help="auth: create DNS TXT record; cleanup: delete DNS TXT record; deploy: upload and deploy certificate",
     )
     args = parser.parse_args()
+    settings = load_settings()
 
     if args.action == "auth":
-        create_txt_record()
+        create_txt_record(settings)
     elif args.action == "cleanup":
-        delete_txt_record()
+        delete_txt_record(settings)
     elif args.action == "deploy":
-        upload_and_deploy()
+        upload_and_deploy(settings)
 
 
 if __name__ == "__main__":

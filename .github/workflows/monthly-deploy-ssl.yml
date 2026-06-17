@@ -41,9 +41,7 @@ jobs:
         env:
           ACME_EMAIL: ${{ secrets.MDS_ACME_EMAIL }}
           CERT_DOMAIN: ${{ secrets.MDS_CERT_DOMAIN }}
-          COS_BUCKET: ${{ secrets.MDS_COS_BUCKET }}
-          COS_DOMAIN: ${{ secrets.MDS_COS_DOMAIN }}
-          COS_REGION: ${{ secrets.MDS_COS_REGION }}
+          COS_TARGETS: ${{ secrets.MDS_COS_TARGETS }}
           DNS_SECRET_ID: ${{ secrets.MDS_DNS_SECRET_ID }}
           DNS_SECRET_KEY: ${{ secrets.MDS_DNS_SECRET_KEY }}
           DOMAIN_NAME: ${{ secrets.MDS_DOMAIN_NAME }}
