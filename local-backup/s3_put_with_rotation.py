@@ -1,9 +1,14 @@
 import argparse
+import hashlib
 import re
+import sys
+from base64 import b64encode
 from datetime import datetime
+from itertools import batched
 
 import boto3
 from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
 from pydantic import BaseModel
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -29,6 +34,51 @@ def is_rotatable_backup_key(key: str, prefix: str) -> bool:
     return re.fullmatch(rf"{re.escape(prefix)}\.\d{{14}}", key) is not None
 
 
+def add_delete_objects_content_md5(params, **_kwargs):
+    # COS requires Content-MD5 for the serialized DeleteObjects XML.
+    digest = hashlib.md5(params["body"], usedforsecurity=False).digest()
+    params["headers"]["Content-MD5"] = b64encode(digest).decode("ascii")
+
+
+def rotate_backups(s3_client, bucket: str, key: str, max_keep: int):
+    pages = s3_client.get_paginator("list_objects_v2").paginate(
+        Bucket=bucket, Prefix=f"{key}."
+    )
+    keys = sorted(
+        (
+            obj["Key"]
+            for page in pages
+            for obj in page.get("Contents", [])
+            if is_rotatable_backup_key(obj["Key"], key)
+        ),
+        reverse=True,
+    )
+    to_delete = keys[max_keep:]
+    if not to_delete:
+        print("rotation: nothing to delete")
+        return
+
+    print(f"rotation: will delete {len(to_delete)} old backup(s):")
+    for old_key in to_delete:
+        print(f" - {old_key}")
+
+    deleted = 0
+    for batch in batched(to_delete, 1000):
+        response = s3_client.delete_objects(
+            Bucket=bucket,
+            Delete={"Objects": [{"Key": old_key} for old_key in batch]},
+        )
+        errors = response.get("Errors", [])
+        for error in errors:
+            print(
+                f"warning: rotation failed to delete {error['Key']}: "
+                f"{error.get('Code', 'UnknownError')} {error.get('Message', '')}",
+                file=sys.stderr,
+            )
+        deleted += len(batch) - len(errors)
+    print(f"rotation: deleted {deleted} of {len(to_delete)} old backup(s)")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("local_path", help="本地文件路径")
@@ -49,6 +99,9 @@ def main():
             s3={"addressing_style": "virtual"},
         ),
     )
+    s3_client.meta.events.register(
+        "before-call.s3.DeleteObjects", add_delete_objects_content_md5
+    )
 
     timestamp = datetime.now().strftime(r"%Y%m%d%H%M%S")
     key_with_timestamp = f"{args.key}.{timestamp}"
@@ -56,29 +109,15 @@ def main():
     s3_client.upload_file(args.local_path, settings.tencentcloud_s3_bucket, key_with_timestamp)
     print("upload successful")
 
-    response = s3_client.list_objects_v2(
-        Bucket=settings.tencentcloud_s3_bucket,
-        Prefix=f"{args.key}.",
-    )
-    contents = response.get("Contents", [])
-    objects = sorted(
-        (o for o in contents if is_rotatable_backup_key(o["Key"], args.key)),
-        key=lambda o: o["Key"],
-        reverse=True,
-    )
-
-    if len(objects) > settings.rotation_max_keep:
-        to_delete = objects[settings.rotation_max_keep :]
-        print(f"rotation: will delete {len(to_delete)} old backup(s):")
-        for o in to_delete:
-            print(f" - {o['Key']}")
-        s3_client.delete_objects(
-            Bucket=settings.tencentcloud_s3_bucket,
-            Delete={"Objects": [{"Key": o["Key"]} for o in to_delete]},
+    try:
+        rotate_backups(
+            s3_client, settings.tencentcloud_s3_bucket, args.key, settings.rotation_max_keep
         )
-        print(f"rotation: deleted {len(to_delete)} old backup(s)")
-    else:
-        print("rotation: nothing to delete")
+    except (BotoCoreError, ClientError) as error:
+        print(
+            f"warning: rotation failed for {args.key} after successful upload: {error}",
+            file=sys.stderr,
+        )
 
 
 if __name__ == "__main__":
