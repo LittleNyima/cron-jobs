@@ -10,7 +10,6 @@ on:
 
 # A workflow run is made up of one or more jobs that can run sequentially or in parallel
 jobs:
-  # This workflow contains a single job called "build"
   build:
     # The type of runner that the job will run on
     runs-on: ubuntu-latest
@@ -58,3 +57,35 @@ jobs:
             --manual-cleanup-hook "$PWD/.venv/bin/python $PWD/certbot_hooks.py cleanup" \
             --deploy-hook "$PWD/.venv/bin/python $PWD/certbot_hooks.py deploy" \
             -d "$CERT_DOMAIN"
+
+  record-last-run:
+    needs: build
+    if: ${{ always() && !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: Commit the last run time
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          for attempt in 1 2 3; do
+            git fetch --no-tags origin "refs/heads/$DEFAULT_BRANCH"
+            git reset --hard FETCH_HEAD
+            date -u '+%Y-%m-%dT%H:%M:%SZ' > monthly-deploy-ssl/.lastrun
+            git add -- monthly-deploy-ssl/.lastrun
+            git commit --allow-empty -m 'chore: record monthly SSL deploy run'
+            if git push origin "HEAD:refs/heads/$DEFAULT_BRANCH"; then
+              exit 0
+            fi
+            sleep "$attempt"
+          done
+
+          exit 1
