@@ -47,7 +47,9 @@ jobs:
           SSL_SECRET_ID: ${{ secrets.MDS_SSL_SECRET_ID }}
           SSL_SECRET_KEY: ${{ secrets.MDS_SSL_SECRET_KEY }}
         run: |
-          sudo -E .venv/bin/certbot certonly \
+          sudo \
+            --preserve-env=COS_TARGETS,DNS_SECRET_ID,DNS_SECRET_KEY,DOMAIN_NAME,SSL_SECRET_ID,SSL_SECRET_KEY \
+            .venv/bin/certbot certonly \
             --non-interactive \
             --agree-tos \
             --email "$ACME_EMAIL" \
